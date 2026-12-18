@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useThreadActions } from "./useThreadActions";
@@ -6,6 +6,7 @@ import { threadEnvironment } from "../state/threads";
 import { toastManager } from "../components/ui/toast";
 import { useThreadUndoNotice } from "./showThreadUndoNotice";
 import { announce } from "../lib/announce";
+import { makeThreadFixture } from "../test-fixtures";
 
 const commands = vi.hoisted(() => ({
   pin: vi.fn(),
@@ -81,12 +82,30 @@ const threadShell = vi.hoisted(() => ({
 // Archived rows have no loaded shell, so deleting one takes the unresolved path.
 const shellLoaded = vi.hoisted(() => ({ current: true }));
 const waitForThreadShell = vi.hoisted(() => vi.fn(async (_ref: unknown) => true));
-vi.mock("../state/entities", async (original) => ({
-  ...(await original<typeof import("../state/entities")>()),
-  readEnvironmentServerConfigLoaded: () => true,
-  readThreadShell: () => (shellLoaded.current ? threadShell : null),
-  waitForThreadShell,
+const deleteNavigation = vi.hoisted(() => ({
+  threads: null as ReturnType<typeof import("../test-fixtures").makeThreadFixture>[] | null,
+  unlisted: new Set<string>(),
 }));
+vi.mock("../state/entities", async (original) => {
+  const actual = await original<typeof import("../state/entities")>();
+  return {
+    ...actual,
+    readEnvironmentServerConfigLoaded: () => true,
+    readThreadShell: (ref: Parameters<typeof actual.readThreadShell>[0]) =>
+      deleteNavigation.threads
+        ? (deleteNavigation.threads.find((thread) => thread.id === ref.threadId) ?? null)
+        : shellLoaded.current
+          ? threadShell
+          : null,
+    readEnvironmentThreadRefs: (environmentId: EnvironmentId) =>
+      deleteNavigation.threads
+        ? deleteNavigation.threads.map((thread) => ({ environmentId, threadId: thread.id }))
+        : actual.readEnvironmentThreadRefs(environmentId),
+    readNavigationThreadShells: () =>
+      deleteNavigation.threads?.filter((thread) => !deleteNavigation.unlisted.has(thread.id)) ?? [],
+    waitForThreadShell,
+  };
+});
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) => {
     switch (command) {
@@ -140,6 +159,8 @@ beforeEach(() => {
   threadShell.unsettledAt = null;
   threadShell.snoozedUntil = null;
   shellLoaded.current = true;
+  deleteNavigation.threads = null;
+  deleteNavigation.unlisted.clear();
 });
 afterEach(() => {
   vi.runAllTimers();
@@ -240,6 +261,43 @@ describe("archive navigation", () => {
 });
 
 describe("delete navigation", () => {
+  it.each(["before", "during", "never"] as const)(
+    "uses the latest sidebar list when a thread is hidden %s deletion",
+    async (hiddenWhen) => {
+      const make = (id: string, createdAt: string) =>
+        makeThreadFixture({
+          id: ThreadId.make(id),
+          environmentId: target.environmentId,
+          projectId: ProjectId.make("project"),
+          createdAt,
+          updatedAt: createdAt,
+        });
+      const current = make("thread", "2026-03-09T10:00:00.000Z");
+      const visible = make("older-listed", "2026-03-09T10:01:00.000Z");
+      const hidden = make("newer-hidden", "2026-03-09T10:02:00.000Z");
+      deleteNavigation.threads = [current, visible, hidden];
+      if (hiddenWhen === "before") deleteNavigation.unlisted.add(hidden.id);
+      if (hiddenWhen === "during") {
+        commands.delete.mockImplementationOnce(async () => {
+          deleteNavigation.unlisted.add(hidden.id);
+          return { _tag: "Success", value: undefined };
+        });
+      }
+      router.state.matches[0]!.params = {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+      };
+
+      expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+      expect(router.navigate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            threadId: hiddenWhen === "never" ? hidden.id : visible.id,
+          }),
+        }),
+      );
+    },
+  );
   it.each([{ type: "REPLACE", by: "the app's missing-thread redirect", fallsBack: true }])(
     "falls back: $fallsBack after $by while deleting",
     async ({ type, fallsBack }) => {

@@ -509,6 +509,10 @@ export function readVisibleThreadShells(): ReadonlyArray<EnvironmentThreadShell>
   return appAtomRegistry.get(environmentThreadShells.visibleThreadShellsAtom);
 }
 
+export function readNavigationThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return appAtomRegistry.get(environmentThreadShells.liveNavigationThreadShellsAtom);
+}
+
 export function readDelegatedUnderParent(): ReadonlySet<string> {
   return appAtomRegistry.get(environmentThreadShells.delegatedUnderParentAtom);
 }
