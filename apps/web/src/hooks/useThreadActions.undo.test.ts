@@ -93,13 +93,17 @@ vi.mock("../state/entities", async (original) => {
     readEnvironmentServerConfigLoaded: () => true,
     readThreadShell: (ref: Parameters<typeof actual.readThreadShell>[0]) =>
       deleteNavigation.threads
-        ? (deleteNavigation.threads.find((thread) => thread.id === ref.threadId) ?? null)
+        ? (deleteNavigation.threads.find(
+            (thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId,
+          ) ?? null)
         : shellLoaded.current
           ? threadShell
           : null,
     readEnvironmentThreadRefs: (environmentId: EnvironmentId) =>
       deleteNavigation.threads
-        ? deleteNavigation.threads.map((thread) => ({ environmentId, threadId: thread.id }))
+        ? deleteNavigation.threads
+            .filter((thread) => thread.environmentId === environmentId)
+            .map((thread) => ({ environmentId, threadId: thread.id }))
         : actual.readEnvironmentThreadRefs(environmentId),
     readNavigationThreadShells: () =>
       deleteNavigation.threads?.filter((thread) => !deleteNavigation.unlisted.has(thread.id)) ?? [],
@@ -261,8 +265,8 @@ describe("archive navigation", () => {
 });
 
 describe("delete navigation", () => {
-  it.each(["before", "during", "never"] as const)(
-    "uses the latest sidebar list when a thread is hidden %s deletion",
+  it.each(["before", "during", "never", "all"] as const)(
+    "uses the latest eligible sidebar threads (%s)",
     async (hiddenWhen) => {
       const make = (id: string, createdAt: string) =>
         makeThreadFixture({
@@ -275,14 +279,23 @@ describe("delete navigation", () => {
       const current = make("thread", "2026-03-09T10:00:00.000Z");
       const visible = make("older-listed", "2026-03-09T10:01:00.000Z");
       const hidden = make("newer-hidden", "2026-03-09T10:02:00.000Z");
-      deleteNavigation.threads = [current, visible, hidden];
-      if (hiddenWhen === "before") deleteNavigation.unlisted.add(hidden.id);
-      if (hiddenWhen === "during") {
-        commands.delete.mockImplementationOnce(async () => {
-          deleteNavigation.unlisted.add(hidden.id);
-          return { _tag: "Success", value: undefined };
-        });
+      const newest = make("out-of-scope", "2026-03-09T10:03:00.000Z");
+      deleteNavigation.threads = [
+        current,
+        visible,
+        hidden,
+        { ...newest, environmentId: EnvironmentId.make("other-env") },
+        { ...newest, projectId: ProjectId.make("other-project") },
+      ];
+      if (hiddenWhen === "before" || hiddenWhen === "all") {
+        deleteNavigation.unlisted.add(hidden.id);
       }
+      if (hiddenWhen === "all") deleteNavigation.unlisted.add(visible.id);
+      commands.delete.mockImplementationOnce(async () => {
+        deleteNavigation.unlisted.add(current.id);
+        if (hiddenWhen === "during") deleteNavigation.unlisted.add(hidden.id);
+        return { _tag: "Success", value: undefined };
+      });
       router.state.matches[0]!.params = {
         environmentId: target.environmentId,
         threadId: target.threadId,
@@ -290,30 +303,35 @@ describe("delete navigation", () => {
 
       expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
       expect(router.navigate).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          params: expect.objectContaining({
-            threadId: hiddenWhen === "never" ? hidden.id : visible.id,
-          }),
-        }),
+        hiddenWhen === "all"
+          ? { to: "/", replace: true }
+          : {
+              to: "/$environmentId/$threadId",
+              params: {
+                environmentId: target.environmentId,
+                threadId: hiddenWhen === "never" ? hidden.id : visible.id,
+              },
+              replace: true,
+            },
       );
     },
   );
-  it.each([{ type: "REPLACE", by: "the app's missing-thread redirect", fallsBack: true }])(
-    "falls back: $fallsBack after $by while deleting",
-    async ({ type, fallsBack }) => {
-      router.state.matches[0]!.params = {
-        environmentId: target.environmentId,
-        threadId: target.threadId,
-      };
-      commands.delete.mockImplementation(async () => {
-        for (const listener of router.history.listeners) listener({ action: { type } });
-        return { _tag: "Success", value: undefined };
-      });
-      expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
-      expect(router.navigate).toHaveBeenCalledTimes(fallsBack ? 1 : 0);
-      expect(router.history.listeners.size).toBe(0);
-    },
-  );
+  it.each([
+    { type: "REPLACE", by: "the app's missing-thread redirect", fallsBack: true },
+    { type: "PUSH", by: "the user", fallsBack: false },
+  ])("falls back: $fallsBack after $by while deleting", async ({ type, fallsBack }) => {
+    router.state.matches[0]!.params = {
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+    };
+    commands.delete.mockImplementation(async () => {
+      for (const listener of router.history.listeners) listener({ action: { type } });
+      return { _tag: "Success", value: undefined };
+    });
+    expect((await useThreadActions().deleteThread(target))._tag).toBe("Success");
+    expect(router.navigate).toHaveBeenCalledTimes(fallsBack ? 1 : 0);
+    expect(router.history.listeners.size).toBe(0);
+  });
 });
 
 describe("settle and snooze Undo", () => {

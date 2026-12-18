@@ -752,7 +752,6 @@ export function useThreadActions() {
       });
     }
 
-    const deletedThreadIds = deletedIds ?? new Set<ThreadId>();
     const currentRouteThreadRef = getCurrentRouteThreadRef();
     const shouldNavigateToFallback =
       currentRouteThreadRef?.threadId === threadRef.threadId &&
@@ -806,20 +805,17 @@ export function useThreadActions() {
           ),
         ],
         deletedThreadId: threadRef.threadId,
-        deletedThreadIds,
+        deletedThreadIds: removedIds,
         sortOrder: sidebarThreadSortOrder,
         now: new Date().toISOString(),
         delegatedUnderParent: readDelegatedUnderParent(),
       });
-      const fallbackThread = fallbackThreadId
-        ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
-        : null;
       await navigateAfterThreadDeletion(() =>
-        fallbackThread
+        fallbackThreadId
           ? router.navigate({
               to: "/$environmentId/$threadId",
               params: buildThreadRouteParams(
-                scopeThreadRef(fallbackThread.environmentId, fallbackThread.id),
+                scopeThreadRef(threadRef.environmentId, fallbackThreadId),
               ),
               replace: true,
             })
